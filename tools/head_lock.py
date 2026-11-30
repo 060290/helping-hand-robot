@@ -3,14 +3,14 @@
 Name:        head_lock.py
 Type:        tool
 Robot:       XLeRobot
-Purpose:     Aim the 2-DOF head at the table with the keyboard, save that pose to head_pose.json, and hold
-             it stiff so the head stays a fixed reference for the pen pick-up.
-Run:         python tools/head_lock.py --port1 ... --port2 ... --head-cam head --id <robot id>
-Hardware:    Bus 1 head motors (7 pan, 8 tilt); arms held, wheels never commanded
+Purpose:     Aim the 2-DOF head at the table with the keyboard, save that pose to head_pose.json, and hold it
+             stiff so the head is a fixed reference for the pickup. Shows arm targets once head_calib.json exists.
+Run:         PYTHONPATH=. python tools/head_lock.py --port1 /dev/tty.usbmodem5B141137621 --port2 /dev/tty.usbmodem5B3E0900061 --head-cam head --id <robot id>
+Hardware:    Bus 1 head motors (7 pan, 8 tilt); arms held, wheels never driven
 Output:      head_pose.json; live head-camera window
 Depends on:  robot/xle_common.py, vision/pen_detector.py, robot/table_map.py (repo root on PYTHONPATH)
-Status:      in progress (no clean end-to-end run yet: camera and motor-recalibration issues in chat)
-Last tested: 2026-10-27
+Status:      works (produced the head_pose.json used by the pickup)
+Last tested: 2026-10-29
 
 Step 1 of the head-camera reference: point the head at the table, save that pose, and hold it.
 
@@ -35,7 +35,7 @@ import os
 
 import cv2
 
-from xle_common import STOP_WHEELS, HeadHold, connect_robot, hold_arms_action
+from xle_common import STOP_WHEELS, HeadHold, TermKeys, connect_robot, hold_arms_action
 from pen_detector import PenDetector, cam_index, draw, open_cam
 
 try:
@@ -48,7 +48,7 @@ def main():
     ap = argparse.ArgumentParser(description="Aim, save and hold the XLeRobot head pose.")
     ap.add_argument("--port1", required=True, help="bus with left arm + head (e.g. /dev/tty.usbmodem58FA...)")
     ap.add_argument("--port2", required=True, help="bus with right arm + wheels")
-    ap.add_argument("--id", default="my_xlerobot_2wheels_lab", help="robot id used for your calibration file")
+    ap.add_argument("--id", default=None, help="name of your saved motor calibration (found by itself if you only have one)")
     ap.add_argument("--head-cam", default="0", help="number, or saved name like head")
     ap.add_argument("--pose", default="head_pose.json")
     ap.add_argument("--calib", default="head_calib.json")
@@ -62,6 +62,7 @@ def main():
     cap = open_cam(cam_index(args.head_cam))
 
     robot = connect_robot(args.port1, args.port2, args.id, keep_torque=not args.release)
+    term = TermKeys()
     try:
         obs = robot.get_observation()
         robot.send_action({**hold_arms_action(obs), **STOP_WHEELS})   # arms stay put
@@ -94,10 +95,10 @@ def main():
                 cv2.imshow("head", img)
 
             key = cv2.waitKey(1) & 0xFF
-            if key == 255:
+            ch = chr(key) if key not in (0, 255) else term.get()
+            if ch is None:
                 continue
-            ch = chr(key)
-            if key == 27:
+            if ch == chr(27):
                 break
             if head.handle_key(ch):
                 continue
@@ -107,6 +108,7 @@ def main():
             elif ch == "g" and saved:
                 head.target.update(saved)
     finally:
+        term.restore()
         cap.release()
         cv2.destroyAllWindows()
         robot.disconnect()
