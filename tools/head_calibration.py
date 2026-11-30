@@ -3,21 +3,27 @@
 Name:        head_calibration.py
 Type:        tool
 Robot:       XLeRobot
-Purpose:     Teach the head-camera-to-arm map: for ~9 pen spots, record where the pen sits in the head
-             image and where the left arm had to go, then fit and save head_calib.json.
-Run:         python tools/head_calibration.py --port1 ... --port2 ... --head-cam head --id <robot id>
-Hardware:    Bus 1 left arm (1-6) + head (7-8); wheels never commanded
-Output:      head_calib.json; live calibrate window
-Depends on:  robot/xle_common.py, vision/pen_detector.py, robot/table_map.py (repo root on PYTHONPATH)
-Status:      in progress (blocked in chat before a clean run)
-Last tested: 2026-10-27
+Purpose:     Teach the head-camera-to-arm map: optionally aim the head first (--aim), then for ~9 pen spots
+             record where the pen sits in the head image and where the left arm had to go, fit it and save
+             head_calib.json (and head_pose.json).
+Run:         PYTHONPATH=. python tools/head_calibration.py --port1 /dev/tty.usbmodem5B141137621 --port2 /dev/tty.usbmodem5B3E0900061 --head-cam head --id <robot id>
+Hardware:    Bus 1 left arm (1-6) + head (7-8); wheels never driven
+Output:      head_calib.json, head_pose.json; live calibrate window
+Depends on:  vision/pen_detector.py, robot/table_map.py, robot/xle_common.py (repo root on PYTHONPATH)
+Status:      works (produced the head_calib.json used by the on-its-own table pickup)
+Last tested: 2026-10-29
 
-Step 2 of the head-camera reference: teach the robot "pen at THIS spot in the head camera = move the
-left arm THERE".  Run head_lock.py first (saves head_pose.json).
+Teach the robot "pen at THIS spot in the head camera = move the left arm THERE".
 
-    python head_calibration.py --port1 /dev/tty.usbmodemXXXX --port2 /dev/tty.usbmodemYYYY --head-cam 0
+    python head_calibration.py --port1 /dev/tty.usbmodemXXXX --port2 /dev/tty.usbmodemYYYY --head-cam head
 
-The head goes to the saved pose and is held there the whole time. The left arm starts at the teleop's
+If head_pose.json doesn't exist yet (or you pass --aim), the script starts in AIM mode:
+    j / l   head_motor_1  +/-        i / k   head_motor_2  +/-        [ / ]   smaller / bigger steps
+    s       save this pose to head_pose.json and start calibrating
+Aim so the table area in front of the LEFT arm fills the lower part of the image.
+(head_lock.py still works on its own if you only want to aim.)
+
+The head is held at the saved pose the whole time. The left arm starts at the teleop's
 start pose. Click the "calibrate" window so it gets the keys.
 
 For each spot (do 9: a 3 x 3 grid over the table area the left arm can reach, near / middle / far,
@@ -47,30 +53,36 @@ import numpy as np
 
 from pen_detector import PenDetector, cam_index, draw, open_cam
 from table_map import TableMap, fit
-from xle_common import STOP_WHEELS, HeadHold, LeftArm, connect_robot, load_head_pose
+from xle_common import STOP_WHEELS, HeadHold, LeftArm, TermKeys, connect_robot, load_head_pose
 
 
 def main():
     ap = argparse.ArgumentParser(description="Head camera -> left arm calibration for XLeRobot.")
     ap.add_argument("--port1", required=True, help="bus with left arm + head")
     ap.add_argument("--port2", required=True, help="bus with right arm + wheels")
-    ap.add_argument("--id", default="my_xlerobot_2wheels_lab")
+    ap.add_argument("--id", default=None, help="name of your saved motor calibration (found by itself if you only have one)")
     ap.add_argument("--head-cam", default="0", help="number, or saved name like head")
     ap.add_argument("--pose", default="head_pose.json")
+    ap.add_argument("--aim", action="store_true", help="re-aim the head first even if the pose file exists")
     ap.add_argument("--out", default="head_calib.json")
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--release", action="store_true", help="let the motors go limp when quitting")
     args = ap.parse_args()
 
-    pose = load_head_pose(args.pose)
+    aiming = args.aim or not os.path.exists(args.pose)
+    pose = None if aiming else load_head_pose(args.pose)
     det = PenDetector(None, PenDetector.WRITING_TOOLS, args.conf)
     cap = open_cam(cam_index(args.head_cam))
     robot = connect_robot(args.port1, args.port2, args.id, keep_torque=not args.release)
+    term = TermKeys()
 
     points, pending, grabbing, tmap = [], None, [], None
     if os.path.exists(args.out):
         print(f"Note: {args.out} exists and will be overwritten when you press v.")
-    print(__doc__.split("For each spot")[1])
+    if aiming:
+        print("AIM the head first: j/l and i/k move it, [ ] change the step, s saves and starts calibrating.")
+    else:
+        print(__doc__.split("For each spot")[1])
     try:
         obs = robot.get_observation()
         head = HeadHold(obs, pose)
@@ -84,7 +96,7 @@ def main():
 
             ok, frame = cap.read()
             if not ok:
-                if cv2.waitKey(1) & 0xFF == 27:
+                if (cv2.waitKey(1) & 0xFF) == 27 or term.get() == chr(27):
                     break
                 continue
             frame_wh = (frame.shape[1], frame.shape[0])
@@ -106,22 +118,42 @@ def main():
             if pending:
                 cv2.circle(img, (int(pending[0]), int(pending[1])), 7, (0, 255, 255), 2)
             h = img.shape[0]
-            step = ("grabbing pen..." if grabbing is not None else
-                    "jog arm above the yellow-ring pen, press o" if pending else
-                    "place pen (arm out of view), press p")
-            cv2.putText(img, f"spots {len(points)}  |  {step}", (6, h - 30),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
-            cv2.putText(img, arm.text(), (6, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
-            if head.error(obs) > 3:
-                cv2.putText(img, "HEAD NOT AT SAVED POSE", (6, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            if aiming:
+                w2 = img.shape[1]
+                for k in (1, 2):   # thirds grid to help aim
+                    cv2.line(img, (w2 * k // 3, 24), (w2 * k // 3, h), (90, 90, 90), 1)
+                    cv2.line(img, (0, h * k // 3), (w2, h * k // 3), (90, 90, 90), 1)
+                t = head.target
+                cv2.putText(img, f"AIM: j/l i/k move head  [ ] step {head.step}  s = save + start calibrating",
+                            (6, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
+                cv2.putText(img, f"head_motor_1 {t['head_motor_1']:+.1f}  head_motor_2 {t['head_motor_2']:+.1f}",
+                            (6, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+            else:
+                step = ("grabbing pen..." if grabbing is not None else
+                        "jog arm above the yellow-ring pen, press o" if pending else
+                        "place pen (arm out of view), press p")
+                cv2.putText(img, f"spots {len(points)}  |  {step}", (6, h - 30),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
+                cv2.putText(img, arm.text(), (6, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+                if head.error(obs) > 3:
+                    cv2.putText(img, "HEAD NOT AT SAVED POSE", (6, 46), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
             cv2.imshow("calibrate", img)
 
             key = cv2.waitKey(1) & 0xFF
-            if key == 255:
+            ch = chr(key) if key not in (0, 255) else term.get()
+            if ch is None:
                 continue
-            if key == 27:
+            if ch == chr(27):
                 break
-            ch = chr(key)
+            if aiming:
+                if head.handle_key(ch):
+                    continue
+                if ch == "s":
+                    head.save(args.pose)
+                    pose = dict(head.target)
+                    aiming = False
+                    print(__doc__.split("For each spot")[1])
+                continue
             if ch == "p":
                 if not dets:
                     print("[calib] no pen seen. Move the arm out of the view or lower --conf.")
@@ -149,7 +181,7 @@ def main():
                 except ValueError as e:
                     print(f"[calib] {e}")
                     continue
-                calib.update({"head_pose": pose, "robot_id": args.id,
+                calib.update({"head_pose": pose, "robot_id": robot.config.id,
                               "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                               "units": "reach x / height y in metres (teleop IK frame); pan in the robot's own "
                                        "shoulder_pan units, same numbers the teleop prints"})
@@ -162,6 +194,7 @@ def main():
             else:
                 arm.handle_key(ch)
     finally:
+        term.restore()
         cap.release()
         cv2.destroyAllWindows()
         robot.disconnect()
