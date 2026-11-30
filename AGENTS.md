@@ -29,14 +29,15 @@ The earlier prototype was a Yahboom ROSMASTER X3 with a Jetson and ROS2 Humble. 
 - Wheel direction: driving **forward = left wheel negative, right wheel positive**.
 - Arm and head motors run in position mode (0–4095 ticks per turn). Wheels run in velocity mode (steps/s, 4096 steps per turn).
 - Each arm's gripper has a torque cap and overload protection set by LeRobot's setup. Don't change EEPROM settings without asking.
-- Cameras: a head camera and wrist cameras on a powered USB hub.
+- Cameras: a head camera and two wrist cameras (left, right) on a **powered 5-port USB hub** (splitting them across two plain adapters starved them of power/bandwidth and left the head camera opening with no picture). USB webcams at 640×480; MJPG is optional and off by default.
+  - macOS renumbers camera indexes whenever anything is plugged or unplugged, so don't hard-code an index. Use `tools/cam_ids.py` to save each camera under a fixed name (`head`, `left_wrist`, `right_wrist`) keyed to its USB unique ID; the vision scripts accept those names. `tools/find_cameras.py` shows which index is which. Re-run `cam_ids.py --save ...` if a camera moves to a different hub port.
 - No leader arms.
 
 ### Ports
 
 | Computer | Ports |
 |---|---|
-| MacBook (current) | `/dev/tty.usbmodem5B3E0900061` and `/dev/tty.usbmodem5B141137621`. Which one is bus 1 vs bus 2 is not confirmed: run `python tools/scan_ports.py`. |
+| MacBook (current) | **Bus 1** (left arm + head, IDs 1–8) = `/dev/tty.usbmodem5B141137621`. **Bus 2** (right arm + wheels, IDs 1–6, 9, 10) = `/dev/tty.usbmodem5B3E0900061`. Confirmed by a bus scan on 2026-10-27 (IDs 1–8 vs 1–6,9,10); re-check with `python tools/scan_ports.py` if the boards are re-plugged. The port names come from each board's serial number, so they stay put across reboots. |
 | Linux (Pi/Jetson) | `/dev/ttyACM0` / `/dev/ttyACM1` (order can swap on reboot; use udev rules that create fixed names like `/dev/xlerobot_a` and `/dev/xlerobot_b`). |
 
 ### Compute
@@ -45,8 +46,9 @@ Programs currently run on an Apple Silicon MacBook connected by USB. An onboard 
 
 ## Software environment
 
-- conda env `lerobot`, Python 3.12, **LeRobot 0.6.1**, `feetech-servo-sdk` (imported as `scservo_sdk`).
-- The XLeRobot repo lives at `~/XLeRobot`. Its `xlerobot_2wheels` module was copied manually into the installed LeRobot package. The reference copy belongs in `robot/xlerobot_2wheels/`.
+- conda env `lerobot`, Python 3.12, **LeRobot 0.6.1**, `feetech-servo-sdk` (imported as `scservo_sdk`). A full list is in `environment.yml` (regenerate with `conda env export > environment.yml` inside the `lerobot` env). Vision also needs `ultralytics` (YOLOE), `opencv-python`, `numpy==2.2.6`, and on macOS `pyobjc-framework-AVFoundation` for `cam_ids.py`.
+- The XLeRobot repo lives at `~/XLeRobot`. Its `xlerobot_2wheels` module was copied manually into the installed LeRobot package. The reference copy is in `robot/xlerobot_2wheels/` (vendored from Vector-Wangel/XLeRobot, Apache-2.0).
+- **Import paths:** the scripts use flat imports (`from xle_common import ...`, `from pen_detector import ...`, `from table_map import ...`) from when they lived in one folder. Now split across `robot/`, `vision/` and `tools/`, so run them with the repo root on `PYTHONPATH` (e.g. `PYTHONPATH=. python tools/head_lock.py ...`) until the imports are repackaged.
 - Keyboard teleop: `4_xlerobot_2wheels_teleop_keyboard.py` from the XLeRobot repo. It needs a desktop session, not plain SSH.
 - Arm calibration files: `~/.cache/huggingface/lerobot/calibration/` (copies in `calibration/`).
 - Vision: YOLO (Ultralytics). Classes and weights paths are listed in `vision/`.
