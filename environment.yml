@@ -1,0 +1,19 @@
+# PLACEHOLDER environment.yml — NOT a real export.
+# This session runs in the cloud and cannot reach the MacBook, so it could not run
+#   conda env export > environment.yml
+# inside the `lerobot` env. Replace this whole file by running that command on the Mac.
+# The entries below are the known top-level dependencies, for reference only
+# (no pinned transitive versions, no build hashes).
+name: lerobot
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - lerobot==0.6.1
+      - feetech-servo-sdk        # imported as scservo_sdk
+      - ultralytics              # YOLOE (needs git+https://github.com/ultralytics/CLIP.git for some models)
+      - opencv-python
+      - numpy==2.2.6             # pinned for LeRobot/ultralytics compatibility
+      - pyobjc-framework-AVFoundation   # macOS only, for tools/cam_ids.py
