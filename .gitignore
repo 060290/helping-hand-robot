@@ -45,3 +45,14 @@ CMakeFiles/
 # Coverage
 .coverage
 htmlcov/
+
+# Vision models and datasets (too large for git)
+vision/weights/
+vision/datasets/
+*.pt
+*.engine
+*.onnx
+
+# Conda environment folders
+.conda/
+envs/
