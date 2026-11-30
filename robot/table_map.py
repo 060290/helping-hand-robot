@@ -3,14 +3,14 @@
 Name:        table_map.py
 Type:        library
 Robot:       XLeRobot
-Purpose:     Turns a head-camera pixel into a left-arm target (reach, pan, height) using the spots recorded
-             by head_calibration.py; fits the mapping and draws the in-reach zone.
-Run:         not run directly; imported by tools/head_calibration.py, tools/head_lock.py, vision/pen_detector.py
-Hardware:    none (pure geometry on a saved calibration)
-Output:      none (library); reads/writes head_calib.json via the callers
+Purpose:     Turns a head-camera pixel into a left-arm target (reach, pan, height) from the spots recorded by
+             head_calibration.py; fits the mapping and draws the in-reach zone.
+Run:         not run directly; imported by apps/pick_pen.py, tools/head_calibration.py, vision/pen_detector.py
+Hardware:    none (geometry over a saved calibration)
+Output:      none (library); reads head_calib.json via the callers
 Depends on:  numpy, opencv-python
-Status:      works (pixel->arm math unit-tested in chat; not yet exercised on the robot)
-Last tested: 2026-10-23 (synthetic data only)
+Status:      works (current Mac version; used by the on-its-own table pickup)
+Last tested: 2026-10-29
 
 Head-camera pixel  ->  left-arm target, learned from the spots you record with head_calibration.py.
 

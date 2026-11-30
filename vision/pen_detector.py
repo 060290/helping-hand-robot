@@ -3,15 +3,17 @@
 Name:        pen_detector.py
 Type:        library
 Robot:       XLeRobot
-Purpose:     Finds pens, pencils and markers with YOLOE (open-vocabulary) in the head and left-wrist
-             cameras; reports each detection's center, angle and box, and (when calibrated) its arm target.
-Run:         python vision/pen_detector.py --image photo.jpg
-             python vision/pen_detector.py --head head --wrist left_wrist --calib head_calib.json
-Hardware:    Head and left-wrist USB cameras (no motors); reads camera names via tools/cam_ids.py
-Output:      Live windows with detection overlays; prints detections; no files written
-Depends on:  ultralytics (YOLOE), opencv-python, numpy; optional table_map for --calib
-Status:      works (YOLOE chosen as best; detection confirmed in chat)
-Last tested: 2026-10-23
+Purpose:     Finds pens/pencils/markers with YOLOE (open-vocabulary) in the head and left-wrist cameras;
+             reports each detection's center, offset, angle and box, and (with --calib) its arm target.
+             Backends: yoloe (default), yoloe-pf, oiv7, gdino. This is the correct, current detector
+             (the misspelled archive/pen_dectector.py is the old single-prompt version).
+Run:         python vision/pen_detector.py --head head --wrist left_wrist [--calib head_calib.json]
+             python vision/pen_detector.py --image photo.jpg
+Hardware:    Head and left-wrist USB cameras (no motors); camera names via tools/cam_ids.py
+Output:      Live windows with overlays; prints detections; snapshots on 's'
+Depends on:  ultralytics (YOLOE), opencv-python, numpy; optional table_map for --calib; cam_ids for names
+Status:      works (YOLOE chosen as best; current Mac version)
+Last tested: 2026-10-29
 
 Stage 1 for XLeRobot pen pick-up: find the pen with YOLOE (open-vocabulary, text prompt "pen")
 in the HEAD camera and the LEFT WRIST camera at the same time.
@@ -128,9 +130,10 @@ class PenDetector:
             pass
         return "cpu"
 
-    def _detect_gdino(self, frame, camera):
+    def _detect_gdino(self, frame, camera, conf=None):
         import torch
         from PIL import Image
+        conf = self.conf if conf is None else conf
         h, w = frame.shape[:2]
         img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         dev = self.model.device
@@ -139,10 +142,10 @@ class PenDetector:
             outputs = self.model(**inputs)
         try:
             r = self.processor.post_process_grounded_object_detection(
-                outputs, inputs.input_ids, threshold=self.conf, text_threshold=0.25, target_sizes=[(h, w)])[0]
+                outputs, inputs.input_ids, threshold=conf, text_threshold=0.25, target_sizes=[(h, w)])[0]
         except TypeError:                      # older transformers
             r = self.processor.post_process_grounded_object_detection(
-                outputs, inputs.input_ids, box_threshold=self.conf, text_threshold=0.25, target_sizes=[(h, w)])[0]
+                outputs, inputs.input_ids, box_threshold=conf, text_threshold=0.25, target_sizes=[(h, w)])[0]
         labels = r.get("text_labels", r.get("labels"))
         out = []
         for box, score, lab in zip(r["boxes"].tolist(), r["scores"].tolist(), labels):
@@ -154,14 +157,16 @@ class PenDetector:
             out.append(d)
         return out
 
-    def detect(self, frame, camera="cam"):
-        """Return a list of PenDetection, best (highest confidence) first."""
+    def detect(self, frame, camera="cam", conf=None):
+        """Return a list of PenDetection, best (highest confidence) first.
+        conf overrides the detector's threshold for this call (e.g. a looser wrist camera)."""
+        conf = self.conf if conf is None else conf
         h, w = frame.shape[:2]
         if self.backend == "gdino":
-            out = self._detect_gdino(frame, camera)
+            out = self._detect_gdino(frame, camera, conf)
             out.sort(key=lambda d: d.confidence, reverse=True)
             return [d for i, d in enumerate(out) if all(self._iou(d.box, k.box) < 0.7 for k in out[:i])]
-        res = self.model.predict(frame, conf=self.conf, imgsz=self.imgsz, device=self.device,
+        res = self.model.predict(frame, conf=conf, imgsz=self.imgsz, device=self.device,
                                  classes=self.classes, verbose=False)[0]
         out = []
         if res.boxes is None or len(res.boxes) == 0:
