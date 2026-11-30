@@ -9,9 +9,9 @@ Purpose:     Pick up a pen/pencil with the LEFT arm: the head camera finds it (Y
 Run:         PYTHONPATH=. python apps/pick_pen.py --port1 /dev/tty.usbmodem5B141137621 --port2 /dev/tty.usbmodem5B3E0900061 --id <robot id>
 Hardware:    Bus 1 left arm (1-6) + head (7-8); head + left-wrist cameras; wheels never driven
 Output:      Live head + wrist windows; prints each stage; no files written
-Depends on:  robot/xle_common.py (needs TermKeys), vision/pen_detector.py, robot/table_map.py;
+Depends on:  robot/xle_common.py (TermKeys etc.), vision/pen_detector.py, robot/table_map.py;
              head_calib.json (head_calibration.py) and wrist_calib.json (wrist_calibration.py). Repo root on PYTHONPATH.
-Status:      works (picks a pen/pencil from a calibrated table spot on its own; other spots via keyboard). NOTE: needs the newer xle_common.py that defines TermKeys - the repo copy does not yet.
+Status:      works (picks a pen/pencil from a calibrated table spot on its own; other spots via keyboard)
 Last tested: 2026-10-29
 
 Pick up a pen with the LEFT arm: head camera finds it, wrist camera lines up, gripper grabs it.

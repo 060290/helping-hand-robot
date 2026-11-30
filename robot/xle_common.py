@@ -3,15 +3,16 @@
 Name:        xle_common.py
 Type:        library
 Robot:       XLeRobot
-Purpose:     Shared helpers the head scripts import: connect to the two-wheel XLeRobot (loading the saved
-             motor calibration, never starting a new one), hold the head at a saved pose, jog the left arm
-             with the teleop keys and kinematics, and keep the wheels stopped.
-Run:         not run directly; imported by tools/head_lock.py and tools/head_calibration.py
-Hardware:    Both buses via the XLerobot2Wheels robot (left arm + head on bus 1; wheels never commanded)
+Purpose:     Shared helpers the pickup/calibration scripts import: connect to the two-wheel XLeRobot
+             (restores the saved motor calibration, never starts a new one; finds it by itself when there is
+             one), hold the head at a saved pose, jog the LEFT arm with the teleop keys/IK, and read single
+             keys from the terminal (TermKeys). Wheels are never driven.
+Run:         not run directly; imported by apps/pick_pen.py and the tools/head_* and wrist_calibration scripts
+Hardware:    Both buses via XLerobot2Wheels (left arm + head on bus 1; wheels held at 0)
 Output:      none (library)
-Depends on:  lerobot (xlerobot_2wheels module), the SO101 kinematics copied in-file from robot/SO101Robot.py
-Status:      in progress (used by the head scripts; the full connect path is not yet confirmed on hardware)
-Last tested: not tested on hardware
+Depends on:  lerobot (xlerobot_2wheels module); SO101 inverse kinematics copied in-file (Apache-2.0)
+Status:      works (this is the current Mac version; defines TermKeys that apps/pick_pen.py needs)
+Last tested: 2026-10-29
 
 Shared helpers for the XLeRobot pen pick-up scripts (head_lock.py, head_calibration.py, later stages).
 
@@ -28,6 +29,10 @@ The two-link inverse kinematics below is copied from XLeRobot's software/src/mod
 import json
 import math
 import os
+import select
+import sys
+import termios
+import tty
 
 # ---------------------------------------------------------------- robot import
 _IMPORT_ERROR = None
@@ -41,32 +46,78 @@ except ImportError as e1:
         _IMPORT_ERROR = f"{e1} | {e2}"
 
 
-def connect_robot(port1, port2, robot_id="my_xlerobot_2wheels_lab", keep_torque=True):
+def connect_robot(port1, port2, robot_id=None, keep_torque=True, cameras=None):
     """Connect like examples/4_xlerobot_2wheels_teleop_keyboard.py.
     port1 = bus with the LEFT arm + head motors, port2 = right arm + wheels.
-    keep_torque=True -> motors stay stiff after the script ends, so the head keeps its pose."""
+    keep_torque=True -> motors stay stiff after the script ends, so the head keeps its pose.
+
+    robot_id=None finds your saved motor calibration by itself (if there is exactly one).
+    cameras=None -> {}: most scripts open their own cameras; otherwise the robot grabs
+    cameras 0/1/2 on connect and macOS refuses to open them a second time.
+    record_demos.py passes real camera configs so the frames land in the dataset."""
     if XLerobot2Wheels is None:
         raise SystemExit(
-            "Can't import lerobot_robot_xlerobot_2wheels. Activate the env you use for the XLeRobot teleop\n"
-            "(conda activate lerobot) and install the plugin:  pip install -e XLeRobot/software/plugins/"
-            f"lerobot_robot_xlerobot_2wheels\nOriginal error: {_IMPORT_ERROR}")
-    cfg = XLerobot2WheelsConfig(id=robot_id, port1=port1, port2=port2,
-                                disable_torque_on_disconnect=not keep_torque)
-    robot = XLerobot2Wheels(cfg)
-    # Never start a NEW motor calibration from these scripts: only use the one you already saved.
-    fpath = robot.calibration_fpath
-    if not fpath.is_file():
-        others = sorted(p.stem for p in fpath.parent.glob("*.json")) if fpath.parent.exists() else []
-        raise SystemExit(
-            f"No saved motor calibration called '{robot_id}' (looked for {fpath}).\n"
-            + (f"Saved calibrations in that folder: {others}\nRe-run with  --id {others[0]}" if others else
-               "No saved calibrations in that folder. Look in ~/.cache/huggingface/lerobot/calibration/robots/"))
-    print(f"Using your saved motor calibration: {fpath}\n>>> When asked, just press ENTER (do NOT type c). <<<")
-    robot.connect()
+            "Can't import the XLeRobot 2-wheels robot class. Activate the env you use for the XLeRobot teleop\n"
+            "(conda activate lerobot) and make sure lerobot.robots.xlerobot_2wheels is installed.\n"
+            f"Original error: {_IMPORT_ERROR}")
+
+    def make(rid):
+        cfg = XLerobot2WheelsConfig(id=rid, port1=port1, port2=port2, cameras=cameras or {},
+                                    disable_torque_on_disconnect=not keep_torque)
+        return XLerobot2Wheels(cfg)
+
+    robot = make(robot_id or "my_xlerobot_2wheels")
+    folder = robot.calibration_fpath.parent
+    saved = sorted(p.stem for p in folder.glob("*.json"))
+    if not robot.calibration_fpath.is_file():
+        if robot_id is None and len(saved) == 1:
+            print(f"[robot] using your saved motor calibration '{saved[0]}'")
+            robot = make(saved[0])
+        else:
+            listing = f"Saved calibrations in {folder}: {saved}" if saved else \
+                f"No saved calibrations in {folder} - run the official teleop once to calibrate."
+            raise SystemExit(
+                f"No motor calibration named '{robot.config.id}'.\n{listing}\n"
+                "Pass the right name with --id. These scripts refuse to calibrate motors themselves.")
+    # Never start a NEW motor calibration here (calibrate=False): only restore the saved file.
+    # The robot still asks "Press ENTER to restore calibration" - just press ENTER.
+    robot.connect(calibrate=False)
     return robot
 
 
 STOP_WHEELS = {"x.vel": 0.0, "theta.vel": 0.0}
+
+
+# ---------------------------------------------------------------- terminal keys
+class TermKeys:
+    """Single-key input from the TERMINAL, because macOS often refuses to give the OpenCV window
+    keyboard focus. Keys typed in the terminal act exactly like keys pressed in the window.
+    Create AFTER connect_robot() (its "press ENTER" prompt needs normal line input) and call
+    restore() in the script's finally block, or the shell is left in single-key mode."""
+
+    def __init__(self):
+        self.fd = self.old = None
+        if sys.stdin.isatty():
+            self.fd = sys.stdin.fileno()
+            self.old = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+            print("[keys] typing in THIS terminal works too (no need to focus the camera window)")
+
+    def get(self):
+        """One waiting character, or None. ESC comes back as chr(27), same as cv2.waitKey."""
+        if self.fd is None or not select.select([sys.stdin], [], [], 0)[0]:
+            return None
+        ch = sys.stdin.read(1)
+        if ch == "\x1b" and select.select([sys.stdin], [], [], 0.01)[0]:
+            while select.select([sys.stdin], [], [], 0.005)[0]:   # arrow/function key: swallow, ignore
+                sys.stdin.read(1)
+            return None
+        return ch
+
+    def restore(self):
+        if self.fd is not None:
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
+            self.fd = None
 
 
 # ---------------------------------------------------------------- kinematics (from SO101Robot.py)
